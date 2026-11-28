@@ -53,14 +53,22 @@ if [ -z "${counter}" ]; then
   counter="${gitdir}/cputopbars-build-number"
 fi
 
-last=$(cat "${counter}" 2>/dev/null)
-case "${last}" in
-  ''|0*|*[!0-9]*) last=0 ;;
-esac
-if [ "${last}" -eq 0 ]; then
-  build=2048
-else
+# A missing counter starts at 2048; one that exists must hold a positive decimal number.
+if [ -e "${counter}" ]; then
+  if [ ! -f "${counter}" ] || [ ! -r "${counter}" ]; then
+    echo "error: the build number file ${counter} is not a readable file; fix or remove it" >&2
+    exit 1
+  fi
+  last=$(cat "${counter}" 2>/dev/null)
+  case "${last}" in
+    ''|0*|*[!0-9]*)
+      shown=$(printf '%s' "${last}" | LC_ALL=C tr -c '[:print:]' '?')
+      echo "error: the build number file ${counter} holds '${shown}'; fix or remove it" >&2
+      exit 1 ;;
+  esac
   build=$((last + 1))
+else
+  build=2048
 fi
 
 if ! { echo "${build}" > "${counter}.tmp" && mv -f "${counter}.tmp" "${counter}"; }; then

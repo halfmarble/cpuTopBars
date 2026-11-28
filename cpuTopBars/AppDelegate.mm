@@ -239,6 +239,7 @@ static void PaintOpenMenuBackground(void)
 #define ROW_TIP_MAX_WIDTH           (400.0)
 #define BAR_TIP_DELAY               (1.0)   // s on a menu-bar reading before its label shows
 #define BAR_TIP_WATCH               (0.25)  // s between looks at the pointer while a label is armed or shown
+#define BAR_TIP_SCREEN_MARGIN       (20.0)  // pt taken off each side of the visible area's width when a bar's hover label is wrapped, and off its bottom when a tall label is cut
 #define BAR_TIP_GAP                 (4.0)   // pt between the menu bar and the label
 #define BAR_TIP_CORES               (1000)  // the core graph's index for the labels, past any reading's
 #define BAR_TIP_CORES_E             (1001)  // split (barTipSplit above 0): the E-cores' reading's and bars'
@@ -326,13 +327,13 @@ static NSWindow* OpenMenuWindow(NSMenu* menu, NSMenuItem* item, NSRect* row)
 #define READINGS_TICKS              (2.0)   // Refresh intervals between reads of overall CPU and memory, for the bars and the panel
 #define BATTERY_WIFI_REFRESH        (5.0)   // s between reads of the battery and Wi-Fi, for their bars and the panel
 #define INFO_RETRY_DELAY            (0.1)   // s before a second look for the menu's window
-#define INFO_ROW_HEIGHT             (22.0)  // pt, 2 pt shorter than a native row (a menu grows 24 pt with one, measured)
+#define INFO_ROW_HEIGHT             (22.0)  // pt, 2 pt shorter than a native row (a menu grows 24 pt with one, measured on macOS 27.0.1)
 #define INFO_INSET                  (14.0)  // pt left and right, as a title-only row
 #define INFO_COLUMN_GAP             (24.0)  // pt at least between a label and its value
 #define INFO_EXTRA_WIDTH            (50.0)  // pt added to the widest row's need
 #define INFO_VERTICAL_INSET         (5.0)
 #define INFO_CORNER_RADIUS          (8.0)
-#define INFO_SEPARATOR_HEIGHT       (11.0)  // pt, as a native menu separator (a menu grows 11 pt with one, measured)
+#define INFO_SEPARATOR_HEIGHT       (11.0)  // pt, as a native menu separator (a menu grows 11 pt with one, measured on macOS 27.0.1)
 
 // one decimal, none when the rounded value is whole, with the locale's separator: "9.8", "16", "9,8"
 static NSString* OneDecimal(double value, NSLocale* locale)
@@ -666,7 +667,7 @@ static double TopInterval(void);
 - (void)viewWillDraw
 {
   NSMenuItem* item = self.enclosingMenuItem;
-  bool enabled = item.isEnabled;
+  bool enabled = (item == nil) || item.isEnabled;
   bool highlighted = enabled && item.isHighlighted;
   selection.hidden = !highlighted;
   [self fitTitle:item];
@@ -1165,6 +1166,11 @@ static NSString* OwnIconBundle(NSString* path)
     }
   }
   NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Contents/Info.plist"]];
+  if (info == nil)
+  {
+    // an app whose executable sits directly inside it keeps its Info.plist there too
+    info = [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]];
+  }
   if ((info[@"CFBundleIconFile"] != nil) || (info[@"CFBundleIconName"] != nil))
   {
     // a nested bundle that declares an icon
@@ -1211,6 +1217,33 @@ static NSString* SampleText(const char* name)
     text = [[NSString alloc] initWithBytes:bytes length:length encoding:NSMacOSRomanStringEncoding];
   }
   return (text != nil) ? text : @"";
+}
+
+// SampleText for each line on its own, so that one bad byte does not send the whole text to the fallback encoding
+static NSString* SampleLines(const char* text)
+{
+  if (text == NULL)
+  {
+    return @"";
+  }
+  NSMutableArray<NSString*>* lines = [NSMutableArray array];
+  const char* start = text;
+  while (true)
+  {
+    const char* end = strchr(start, '\n');
+    NSUInteger length = (end != NULL) ? (NSUInteger)(end - start) : strlen(start);
+    char* line = (char*)malloc(length + 1);
+    memcpy(line, start, length);
+    line[length] = '\0';
+    [lines addObject:SampleText(line)];
+    free(line);
+    if (end == NULL)
+    {
+      break;
+    }
+    start = end + 1;
+  }
+  return [lines componentsJoinedByString:@"\n"];
 }
 
 static NSString* SampleName(pid_t pid)
@@ -1975,6 +2008,7 @@ static NSTimer* timerCPU = nil;
 static NSTimer* timerTop = nil;
 static TopProcessSample_t topProcceses[TOP_COUNT];
 static NSMenuItem* topMenus[TOP_COUNT];
+static uint64_t topStarts[TOP_COUNT]; // each row's process start time as the row was filled (0 = not known)
 static NSMutableDictionary<NSString*, NSString*>* topNameCache = nil; // padded names, by display text
 static NSMutableDictionary<NSString*, NSString*>* topMemCache = nil;  // padded memory texts, by text
 static CFMutableDictionaryRef topCpuHashTable;
@@ -2167,6 +2201,7 @@ static double spaceWidth = 0.0;
 static CGFloat memTarget = 0.0;           // the width of the memory column
 
 static NSNumber *current_process_pid = nil;
+static uint64_t current_process_start = 0; // its start time when the row was clicked
 #if !CPUTOPBARS_SANDBOXED
 // the inspector's lsof, nm and sample tabs; each *Job holds the inspectGeneration it runs for, 0 when it has finished
 static NSString *current_process_path = nil;
@@ -2570,6 +2605,7 @@ static NSString* OthersRowText(int count)
     TopProcessSample_t* sample = &topProcceses[i];
     [self updateMenuTopFor:topMenus[i] name:sample->name pid:sample->pid cpu:sample->cpu mem:sample->mem memKnown:sample->mem_known width:NAME_STR_SPACE_TARGET];
     [topMenus[i] setTag:sample->pid];
+    topStarts[i] = sample->start_us;
     [topMenus[i] setHidden:NO];
   }
 
@@ -3846,17 +3882,35 @@ static bool BarTipIsWifi(void)
   // a label with line breaks is laid out by whoever wrote it, so its lines are not wrapped; nor is a reading's, one
   // line as its panel row
   bool unwrapped = (barTipIndex < CpuRenderReadingsCount(barTipMask)) || ([text rangeOfString:@"\n"].location != NSNotFound);
-  SetTipText(barTip, barTipText, text, unwrapped ? CGFLOAT_MAX : ROW_TIP_MAX_WIDTH);
+  // the box stays inside the screen's visible area: an unwrapped label wider than it is wrapped there
+  NSRect visible = (button.window.screen ?: [NSScreen mainScreen]).visibleFrame;
+  CGFloat screenWidth = MAX(NSWidth(visible) - 2.0 * BAR_TIP_SCREEN_MARGIN, 0.0);
+  CGFloat wrap = unwrapped ? screenWidth : MIN(ROW_TIP_MAX_WIDTH, screenWidth);
+  SetTipText(barTip, barTipText, text, wrap);
   barTipShown = text;
   NSRect slot = [self barTipSlotFor:barTipIndex];
   slot.origin.x += barTipLayout.origin.x;
   NSRect onScreen = [button.window convertRectToScreen:[button convertRect:slot toView:nil]];
   NSRect item = button.window.frame;
+  // a label taller than the space between the menu bar and the bottom of the visible area is cut: lines go from its
+  // end and a last line "…" says so (barTipShown keeps the whole text)
+  CGFloat room = (NSMinY(item) - BAR_TIP_GAP) - (NSMinY(visible) + BAR_TIP_SCREEN_MARGIN);
+  if (NSHeight(barTip.frame) > room)
+  {
+    NSArray<NSString*>* lines = [text componentsSeparatedByString:@"\n"];
+    NSUInteger keep = lines.count;
+    while ((keep > 1) && (NSHeight(barTip.frame) > room))
+    {
+      keep--;
+      NSString* cut = [[[lines subarrayWithRange:NSMakeRange(0, keep)] componentsJoinedByString:@"\n"] stringByAppendingString:@"\n\u2026"];
+      SetTipText(barTip, barTipText, cut, wrap);
+    }
+  }
   NSRect frame = barTip.frame;
-  NSRect visible = (button.window.screen ?: [NSScreen mainScreen]).frame;
   frame.origin.x = round(NSMidX(onScreen) - NSWidth(frame)/2.0);
   frame.origin.x = MIN(MAX(frame.origin.x, NSMinX(visible)), NSMaxX(visible) - NSWidth(frame));
   frame.origin.y = NSMinY(item) - BAR_TIP_GAP - NSHeight(frame);
+  frame.origin.y = MIN(MAX(frame.origin.y, NSMinY(visible)), NSMaxY(visible) - NSHeight(frame));
   [barTip setFrame:frame display:YES];
   [barTip orderFrontRegardless];
 }
@@ -4645,7 +4699,7 @@ static NSTimeInterval TopDelay(void)
   if (info->args_count > 0)
   {
     NSString *output = [NSString stringWithFormat:@"\nCOMMAND:\n\n%@\n\n\nARGUMENTS: (%d)\n\n%@\n\nENVIRONMENT: (%d)\n\n%@\n",
-                        SampleText(info->command), info->args_count, SampleText(info->args_info), info->envs_count, SampleText(info->envs_info)];
+                        SampleLines(info->command), info->args_count, SampleLines(info->args_info), info->envs_count, SampleLines(info->envs_info)];
     [self.procArgsEnvTextView setString:output];
     found = YES;
   }
@@ -4791,7 +4845,41 @@ static NSTimeInterval TopDelay(void)
     return;
   }
 
-  switch ([[tabViewItem identifier] intValue])
+  int tab = [[tabViewItem identifier] intValue];
+  if ((tab >= 3) && (tab <= 5) && (ProcessStartTime((pid_t)[current_process_pid intValue]) != current_process_start))
+  {
+    // the pid is gone, or now belongs to another process: no tool runs on it
+    pid_t pid = (pid_t)[current_process_pid intValue];
+    inspectGeneration++;
+    [self stopInspectorTools];
+    current_process_pid = nil;
+    current_process_path = nil;
+    // the arguments were read while the process was alive: they stay
+    NSString* live = @"\nN/A (exited)";
+    [procLsofTextView setString:live];
+    [procNmTextView setString:live];
+    [procThreadsTextView setString:live];
+    // the header marks the row as exited, as selectPid: does
+    NSString* header = [self.procAppName stringValue];
+    NSRange pidRange = [header rangeOfString:@", pid:"];
+    if ((pidRange.location != NSNotFound) && ([header rangeOfString:@" (exited)"].location == NSNotFound))
+    {
+      [self.procAppName setStringValue:[header stringByReplacingCharactersInRange:NSMakeRange(pidRange.location, 0) withString:@" (exited)"]];
+    }
+    TopProcessSample_t* sample = TopGetSample(pid);
+    if (sample != NULL)
+    {
+      [self showInspectorRowsForPid:pid name:SampleText(sample->name) exited:true];
+      [self updateKillButton:sample exited:true];
+    }
+    else
+    {
+      [self.killButton setEnabled:NO];
+    }
+    return;
+  }
+
+  switch (tab)
   {
     case 3:
       [self fillLsofForProcess:current_process_pid];
@@ -5025,12 +5113,22 @@ static NSTimeInterval TopDelay(void)
   // on the pid
   uint64_t start = ProcessStartTime(pid);
   uint64_t frozenStart = [frozenStarts[[NSNumber numberWithInt:pid]] unsignedLongLongValue];
+  uint64_t rowStart = 0;
+  for (int i=0; i<TOP_COUNT; i++)
+  {
+    if (topMenus[i] == menu)
+    {
+      rowStart = topStarts[i];
+      break;
+    }
+  }
   bool exited = (start == 0) || ((sample->start_us != 0) && (start != sample->start_us)) ||
-                (frozen && (start != frozenStart));
+                ((rowStart != 0) && (start != rowStart)) || (frozen && (start != frozenStart));
 
   inspectGeneration++;
   [self stopInspectorTools];
   current_process_pid = exited ? nil : [NSNumber numberWithInt:pid];
+  current_process_start = exited ? 0 : start;
 #if !CPUTOPBARS_SANDBOXED
   // KERN_PROCARGS2 (info->command) fails for other users' processes; proc_pidpath fails only for kernel_task
   current_process_path = exited ? nil : ProcessPath(pid);
