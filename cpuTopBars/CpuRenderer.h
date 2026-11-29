@@ -53,7 +53,7 @@ enum Theme
 // image, after the core graph and a gap as wide. The block's readings may be left out (extraOnly): the core graph then starts at x = 0, with the extra readings, when
 // there are any, at the right as before. The extra readings fall into groups: a reading that starts a group is drawn
 // after a further clear gap, CPU_RENDER_GROUP_GAP wide, and the first reading is always the first of its group. An
-// extra reading may also carry a mark, a 1-pt line across its bar at that height, an alert, which draws its bar whole,
+// extra reading may also carry a mark, a line one device pixel high across its bar at that height, an alert, which draws its bar whole,
 // without the dashes, a pace, how much of the bar's period has passed, and a tint, which paints its bar as a bar at
 // another load would be, its fill opaque with colour, its height unchanged; with colour, the part of a bar above its
 // pace, and all of an alert bar with no pace, is painted in its ramp's hottest colour. With none of the optional readings
@@ -100,8 +100,9 @@ struct CpuExtraReading
 {
   // 0..1; below 0, not read: only the bar's background is drawn, and in Dot style nothing
   double value;
-  // a share of its bar's height (from where a dashed bar starts): a 1-pt line across the bar at that height, white on a
-  // dark menu bar and black on a light one, over the dashes; none in Dot style, and drawn only above 0, so a zeroed
+  // a share of its bar's height (from where a dashed bar starts): a line one device pixel high (half a point at 2x, at
+  // most a point; CpuReadings zoom) across the bar on the pixel row that holds that height, white on a dark menu bar and
+  // black on a light one, over the dashes; none in Dot style, and drawn only above 0, so a zeroed
   // struct has none
   double mark;
   // a share of its bar's height, 0..1 (above 1 as 1), as mark: how much of its period has passed. Above 0, in bar style
@@ -119,6 +120,14 @@ struct CpuExtraReading
   // dot. Only with colour; false is the default, so a zeroed struct has none
   bool hasColor;
   double colorRed, colorGreen, colorBlue;
+  // true: in bar style with colour, this reading's background (above its fill, and the whole bar while it is not read) is
+  // painted in backgroundRed, backgroundGreen and backgroundBlue (sRGB, each 0..1) at the dim opacity of the pace's
+  // stretch (0.25 light, 0.35 dark) in place of the bars' grey, under its fill (a translucent fill, one with no tint,
+  // shows it through); its tint, pace and alert are unchanged. Nothing
+  // changes in Dot style, without colour, or for a reading with hasColor, whose own colour paints its background; false
+  // is the default, so a zeroed struct has none
+  bool hasBackground;
+  double backgroundRed, backgroundGreen, backgroundBlue;
   // true: this reading's dashed bar is drawn whole, without the dashes, in its own colour (its tint's when it has one);
   // in bar style with colour, a bar with no pace above 0 and no colour of its own (hasColor) is painted all in its
   // ramp's hottest colour instead, dashed or solid (with a pace, the pace paints it, and a bar at or below its pace keeps its
@@ -212,6 +221,10 @@ struct CpuReadings
   // after their gap (efficiencyBars is ignored); false is the default. Ignored when the block is not drawn, so the
   // core graph is never hidden with the block's readings off
   bool coresHidden;
+  // above 0: how many times its size the image is drawn (the help window's examples), so that an extra reading's mark,
+  // a line one device pixel high, is drawn that many device pixels high, at most a point; 0 or below (NaN too) is the
+  // default, 1, so a zeroed struct draws the menu bar's line
+  double zoom;
 } typedef CpuReadings;
 
 void CpuRenderInit(void);

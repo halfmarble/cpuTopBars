@@ -1355,7 +1355,7 @@ static ProcessIconDecision* DecideProcessIcon(pid_t pid, NSString* path)
 // the help window, made on its first open and kept
 static NSWindow* helpWindow = nil;
 
-#define HELP_EXAMPLE_ZOOM           (2.0)   // an example is drawn this many times its size, so that a 1-pt line and the dashes show
+#define HELP_EXAMPLE_ZOOM           (2.0)   // an example is drawn this many times its size, so that the marks' line and the dashes show
 #define HELP_EXAMPLE_PADDING        (3.0)   // pt of strip around the drawing
 #define HELP_EXAMPLE_RADIUS         (4.0)   // pt, the strip's corners
 #define HELP_EXAMPLE_GAP            (12.0)  // pt between examples, left to right
@@ -1511,6 +1511,8 @@ typedef struct HelpExampleStyle
   {
     _zoom = (HELP_EXAMPLE_TEXT_WIDTH - 2.0*HELP_EXAMPLE_PADDING) / _cropWidth;
   }
+  // the marks' line, one device pixel on the menu bar, drawn at the zoom as the rest of the example is (CpuReadings zoom)
+  _readings.zoom = _zoom;
 
   // the layout, top down: the strip, the hover label's box, the caption
   NSSize stripSize = NSMakeSize(ceil(_cropWidth*_zoom + 2.0*HELP_EXAMPLE_PADDING), ceil(style.tickHeight*_zoom + 2.0*HELP_EXAMPLE_PADDING));
@@ -3981,6 +3983,7 @@ static bool BarTipIsWifi(void)
     NSArray<NSNumber*>* marks = [rows respondsToSelector:@selector(barMarks)] ? [rows barMarks] : nil;
     NSArray<NSNumber*>* tints = [rows respondsToSelector:@selector(barTints)] ? [rows barTints] : nil;
     NSArray<NSColor*>* colors = [rows respondsToSelector:@selector(barColors)] ? [rows barColors] : nil;
+    NSArray<NSColor*>* backgrounds = [rows respondsToSelector:@selector(barBackgrounds)] ? [rows barBackgrounds] : nil;
     NSArray<NSNumber*>* alerts = [rows respondsToSelector:@selector(barAlerts)] ? [rows barAlerts] : nil;
     NSArray<NSNumber*>* paces = [rows respondsToSelector:@selector(barPaces)] ? [rows barPaces] : nil;
     NSArray<NSNumber*>* starts = [rows respondsToSelector:@selector(barGroupStarts)] ? [rows barGroupStarts] : nil;
@@ -3992,6 +3995,7 @@ static bool BarTipIsWifi(void)
       NSNumber* mark = (item < marks.count) ? marks[item] : nil;
       NSNumber* tint = (item < tints.count) ? tints[item] : nil;
       NSColor* color = (item < colors.count) ? colors[item] : nil;
+      NSColor* background = (item < backgrounds.count) ? backgrounds[item] : nil;
       NSNumber* alert = (item < alerts.count) ? alerts[item] : nil;
       NSNumber* pace = (item < paces.count) ? paces[item] : nil;
       NSNumber* start = (item < starts.count) ? starts[item] : nil;
@@ -4008,6 +4012,14 @@ static bool BarTipIsWifi(void)
         reading.colorRed = rgb.redComponent;
         reading.colorGreen = rgb.greenComponent;
         reading.colorBlue = rgb.blueComponent;
+      }
+      NSColor* under = [background isKindOfClass:[NSColor class]] ? [background colorUsingColorSpace:NSColorSpace.sRGBColorSpace] : nil;
+      if (under)
+      {
+        reading.hasBackground = true;
+        reading.backgroundRed = under.redComponent;
+        reading.backgroundGreen = under.greenComponent;
+        reading.backgroundBlue = under.blueComponent;
       }
       reading.alert = [alert isKindOfClass:[NSNumber class]] ? alert.boolValue : false;
       reading.pace = [pace isKindOfClass:[NSNumber class]] ? pace.doubleValue : 0.0;

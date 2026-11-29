@@ -93,7 +93,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString*)helpTitle;
 - (NSArray*)helpRows;
 // each bar's mark, in the same order as barReadings: a share of the bar's height, 0..1 (above 1 at the top row; near 0
-// on its lowest row), shown by a 1-pt line across the bar at that height, drawn over the dashes, white on a dark menu
+// on its lowest row), shown by a line one device pixel high across the bar at that height, drawn over the dashes, white on a dark menu
 // bar and black on a light one; 0 or below, an entry that is not a number, a missing entry or a bar not read: none.
 // Nothing in Dot style. Read with barReadings, at each tick of the graph
 - (NSArray<NSNumber*>*)barMarks;
@@ -114,6 +114,13 @@ NS_ASSUME_NONNULL_BEGIN
 // colour. Nothing changes without colour; an entry that is not an NSColor or a missing entry: none. Read with
 // barReadings, at each tick of the graph
 - (NSArray<NSColor*>*)barColors;
+// each bar's background, in the same order as barReadings: an NSColor paints the bar's background (above its fill, and
+// the whole bar while it is not read) in that colour at a dim opacity (0.25 on a light menu bar, 0.35 on a dark one) in
+// place of the bars' grey, under its fill (a translucent fill, one with no tint, shows it through); its tint, pace and
+// alert are unchanged. Nothing changes in Dot style, without colour,
+// or for a bar with a colour of its own (barColors); an entry that is not an NSColor or a missing entry: none. Read with
+// barReadings, at each tick of the graph
+- (NSArray<NSColor*>*)barBackgrounds;
 // each bar's pace, in the same order as barReadings: above 0, how much of the bar's period has passed, a share of its
 // height 0..1 (above 1 as 1); a bar above it is painted up to it in its ramp's coolest colour and above it in its
 // ramp's hottest colour, a bar below it gets the stretch up to it painted dim; 0 or below, an entry that is not a

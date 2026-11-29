@@ -642,6 +642,120 @@ extension FreeTests {
       #expect(image.alpha(x: 98, y: 8) < 255)   // and at its right edge
     }
 
+    @Test func extraReadingMarkIsOneDevicePixelAt2x() {
+      // the same reading at scale 2: the mark's height, 8 pt, is device row 16, and the line is that one row alone; with
+      // the readings' zoom 2 (the help window's examples) it is two rows, one menu-bar pixel drawn twice its size
+      var extra = CpuExtraReading()
+      extra.value = 0.5
+      extra.mark = 0.5
+      let image = render(bar: true, stripped: false, width: 100, readings: readings(disk: -1), extra: [extra], scale: 2)
+      for x in 180..<196 {
+        #expect(image.alpha(x: x, y: 16) == 255, "mark row, column \(x)")
+        #expect(image.alpha(x: x, y: 15) < 255, "below the mark, column \(x)")
+        #expect(image.alpha(x: x, y: 17) < 255, "above the mark, column \(x)")
+      }
+      var zoomed = readings(disk: -1)
+      zoomed.zoom = 2
+      let help = render(bar: true, stripped: false, width: 100, readings: zoomed, extra: [extra], scale: 2)
+      for x in 180..<196 {
+        #expect(help.alpha(x: x, y: 16) == 255, "zoomed mark row 16, column \(x)")
+        #expect(help.alpha(x: x, y: 17) == 255, "zoomed mark row 17, column \(x)")
+        #expect(help.alpha(x: x, y: 18) < 255, "above the zoomed mark, column \(x)")
+        #expect(help.alpha(x: x, y: 15) < 255, "below the zoomed mark, column \(x)")
+      }
+    }
+
+    @Test func extraReadingMarkAtTheTopIsTheTopPixel() {
+      // a mark at 1 at scale 2: the top device row, 31, not past the image
+      var extra = CpuExtraReading()
+      extra.value = 1.0
+      extra.mark = 1.0
+      let image = render(bar: true, stripped: false, width: 100, readings: readings(disk: -1), extra: [extra], scale: 2)
+      #expect(image.pixel(x: 184, y: 31) == [255, 255, 255, 255])
+      #expect(image.pixel(x: 184, y: 30) != [255, 255, 255, 255])
+    }
+
+    // one extra reading at x 90 to 98 (as extraReadingMarkDrawsOneRow), its background green (0, 1, 0), with colour
+    private func greenBackground(value: Double, pace: Double = 0, colored: Bool = true, hasColor: Bool = false,
+                                 light: Bool = false, bar: Bool = true, stripped: Bool = false, alert: Bool = false,
+                                 tint: Double = 0, mark: Double = 0, background: Bool = true) -> Bitmap {
+      var extra = CpuExtraReading()
+      extra.value = value
+      extra.pace = pace
+      extra.alert = alert
+      extra.tint = tint
+      extra.mark = mark
+      extra.hasBackground = background
+      extra.backgroundGreen = 1.0
+      if hasColor {
+        extra.hasColor = true
+        extra.colorBlue = 1.0
+      }
+      return render(bar: bar, stripped: stripped, width: 100, readings: readings(disk: -1), extra: [extra], light: light,
+                    colored: colored)
+    }
+
+    @Test func extraReadingBackgroundIsItsColour() {
+      // above the fill, green at 0.35 on a dark menu bar (premultiplied: 0, 89, 0, 89) and 0.25 on a light one (64);
+      // a bar not read is green whole; the fill below is not the green alone
+      let dark = greenBackground(value: 0.25)
+      for x in 90..<98 {
+        for y in [5, 10, 15] { #expect(dark.pixel(x: x, y: y) == [0, 89, 0, 89], "column \(x), height \(y)") }
+        #expect(dark.pixel(x: x, y: 2) != [0, 89, 0, 89], "the fill, column \(x)")
+      }
+      #expect(greenBackground(value: 0.25, light: true).pixel(x: 92, y: 10) == [0, 64, 0, 64])
+      let unread = greenBackground(value: -1)
+      for y in 0..<16 { #expect(unread.pixel(x: 92, y: y) == [0, 89, 0, 89], "not read, height \(y)") }
+    }
+
+    @Test func extraReadingBackgroundWithAPace() {
+      // above its pace (0.75 over 0.25): the whole bar cleared and its background painted again, green above the usage;
+      // below it (0.25 under 0.5): the dim stretch from the usage up to the pace over the green, and green above it
+      let above = greenBackground(value: 0.75, pace: 0.25)
+      #expect(above.pixel(x: 92, y: 14) == [0, 89, 0, 89])
+      #expect(above.alpha(x: 92, y: 8) == 255)
+      let below = greenBackground(value: 0.25, pace: 0.5)
+      #expect(below.pixel(x: 92, y: 12) == [0, 89, 0, 89])
+      #expect(below.pixel(x: 92, y: 6) != [0, 89, 0, 89], "the dim stretch")
+      #expect(below.alpha(x: 92, y: 6) > 89, "the dim stretch over the green")
+    }
+
+    @Test func extraReadingBackgroundNeedsColourAndYieldsToItsOwnColour() {
+      // without colour the bars' grey (red, green and blue equal); with a colour of its own (hasColor, blue here) its own
+      // colour paints the background, not the green
+      let grey = greenBackground(value: 0.25, colored: false)
+      let g = grey.pixel(x: 92, y: 10)
+      #expect(g[0] == g[1] && g[1] == g[2] && g[3] > 0, "grey: \(g)")
+      let own = greenBackground(value: 0.25, hasColor: true)
+      #expect(own.pixel(x: 92, y: 10) == [0, 0, 89, 89])
+    }
+
+    @Test func extraReadingBackgroundInTheDashedStyle() {
+      // dashed, no alert: the dashes' gaps (rows 4, 7, 10 and 13) clear, the green between them, rows 0 and 1 clear.
+      // An alert with no pace (0.25 used): the bar drawn again whole from row 2 by the alert's redraw, all in the
+      // hottest colour up to its usage (2 + 0.25 x 14 = 5.5) and green above it, the gaps included
+      let dashed = greenBackground(value: 0.25, stripped: true)
+      for y in [4, 7, 10, 13] { #expect(dashed.alpha(x: 92, y: y) == 0, "gap, height \(y)") }
+      for y in [8, 11, 14] { #expect(dashed.pixel(x: 92, y: y) == [0, 89, 0, 89], "dash, height \(y)") }
+      let alert = greenBackground(value: 0.25, stripped: true, alert: true)
+      for y in [7, 8, 10, 13, 15] { #expect(alert.pixel(x: 92, y: y) == [0, 89, 0, 89], "redrawn whole, height \(y)") }
+      #expect(alert.alpha(x: 92, y: 3) == 255, "the hottest colour, opaque")
+      for y in [0, 1] { #expect(alert.alpha(x: 92, y: y) == 0, "below the dashed bars' foot, height \(y)") }
+    }
+
+    @Test func extraReadingBackgroundLeavesDotsTintAndMark() {
+      // Dot style draws the same with or without a background; with a tint the opaque fill is the same pixel as
+      // without the green, and a mark (0.75, row 12) is drawn over the green
+      #expect(greenBackground(value: 0.25, bar: false).bytes == greenBackground(value: 0.25, bar: false, background: false).bytes)
+      let tinted = greenBackground(value: 0.25, tint: 0.5)
+      #expect(tinted.pixel(x: 92, y: 2) == greenBackground(value: 0.25, tint: 0.5, background: false).pixel(x: 92, y: 2))
+      #expect(tinted.alpha(x: 92, y: 2) == 255)
+      #expect(tinted.pixel(x: 92, y: 10) == [0, 89, 0, 89])
+      let marked = greenBackground(value: 0.25, mark: 0.75)
+      #expect(marked.pixel(x: 92, y: 12) == [255, 255, 255, 255])
+      #expect(marked.pixel(x: 92, y: 13) == [0, 89, 0, 89])
+    }
+
     @Test func imageHeightWithTheLetters() {
       // taller only with the letters asked for, in bar style, with the block drawn: 26 pt solid, 24 dashed (the dashed
       // bars' clear 2-pt foot taken off); else the 16-pt image as before

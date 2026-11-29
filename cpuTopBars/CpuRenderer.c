@@ -474,6 +474,15 @@ void CpuRenderGraphSpan(bool bar, CGFloat tickWidth, CGFloat tickTotalWidth, CGF
 // where a dashed bar starts: above rows 0 and 1, left clear, so that it is five 2-pt dashes with 1-pt gaps
 #define DASHED_BOTTOM 2.0
 
+// one device pixel's height in the context's user space, in points, times zoom (CpuReadings zoom; 0 or below as 1): 0.5
+// at a Retina display's 2x, 1 at 1x; at most 1 (a context drawn smaller than 1x keeps the 1-pt line), and 1 when the
+// transform gives no height
+static CGFloat _device_pixel(CGContextRef ctx, double zoom)
+{
+  const CGFloat height = fabs(CGContextConvertSizeToUserSpace(ctx, CGSizeMake(1.0, 1.0)).height) * ((zoom > 0.0) ? zoom : 1.0);
+  return ((height > 0.0) && (height < 1.0)) ? height : 1.0;
+}
+
 // a bar's background: 100%, in a light grey, from bottom to the top (bottom 0: the full 16 pt)
 static void _render_background(CGContextRef ctx, CGFloat x, CGFloat tickWidth, CGFloat color, bool light, CGFloat bottom)
 {
@@ -481,13 +490,37 @@ static void _render_background(CGContextRef ctx, CGFloat x, CGFloat tickWidth, C
   CGContextFillRect(ctx, CGRectMake(x, bottom, tickWidth, 16-bottom));
 }
 
-// one bar (or dot) of the graph at x, at load 0..1, painted as a bar at paint would be; a bar over its background, from
-// bottom up
-static void _render_group(CGContextRef ctx, CGFloat x, CGFloat load, CGFloat paint, CGFloat color, CGFloat range, bool bar, bool colored, int theme, CGFloat tickWidth, bool light, CGFloat bottom)
+// an extra reading's background colour (CpuExtraReading hasBackground), only in bar style with colour and for a reading
+// without a colour of its own (hasColor); else NULL, the bars' grey
+static const CpuExtraReading* _extra_background(bool bar, bool colored, const CpuExtraReading* extra, int index)
+{
+  if (!bar || !colored || !extra || !extra[index].hasBackground || extra[index].hasColor)
+  {
+    return NULL;
+  }
+  return &extra[index];
+}
+
+// a bar's background as _render_background draws it, or, given a reading with a background colour (_extra_background),
+// in that colour at the dim opacity of the pace's stretch
+static void _render_bar_background(CGContextRef ctx, CGFloat x, CGFloat tickWidth, CGFloat color, bool light, CGFloat bottom, const CpuExtraReading* background)
+{
+  if (!background)
+  {
+    _render_background(ctx, x, tickWidth, color, light, bottom);
+    return;
+  }
+  CGContextSetRGBFillColor(ctx, background->backgroundRed, background->backgroundGreen, background->backgroundBlue, light ? 0.25 : 0.35);
+  CGContextFillRect(ctx, CGRectMake(x, bottom, tickWidth, 16-bottom));
+}
+
+// one bar (or dot) of the graph at x, at load 0..1, painted as a bar at paint would be; a bar over its background (its
+// reading's colour when background is given, _render_bar_background), from bottom up
+static void _render_group(CGContextRef ctx, CGFloat x, CGFloat load, CGFloat paint, CGFloat color, CGFloat range, bool bar, bool colored, int theme, CGFloat tickWidth, bool light, CGFloat bottom, const CpuExtraReading* background)
 {
   if (bar)
   {
-    _render_background(ctx, x, tickWidth, color, light, bottom);
+    _render_bar_background(ctx, x, tickWidth, color, light, bottom, background);
   }
   
   CGFloat alpha = (range*paint)+(1.0-range);
@@ -524,8 +557,9 @@ static void _render_group(CGContextRef ctx, CGFloat x, CGFloat load, CGFloat pai
 // an extra reading's pace and alert over its bar, as _render_group drew it at x at load and paint: a bar above pace gets
 // the part up to pace painted in its ramp's coolest colour, the share its period allows so far, and the part above it,
 // the overspend, in its ramp's hottest colour; an alert bar without a pace is painted all in that hottest colour; a bar
-// below pace gets the stretch from its top up to pace painted dim in its own colour, the headroom. Bars with colour only
-static void _render_pace(CGContextRef ctx, CGFloat x, CGFloat width, CGFloat load, CGFloat paint, double pace, bool alert, CGFloat color, bool bar, bool colored, int theme, bool light, CGFloat bottom)
+// below pace gets the stretch from its top up to pace painted dim in its own colour, the headroom, over its background.
+// Bars with colour only; background as _render_group's
+static void _render_pace(CGContextRef ctx, CGFloat x, CGFloat width, CGFloat load, CGFloat paint, double pace, bool alert, CGFloat color, bool bar, bool colored, int theme, bool light, CGFloat bottom, const CpuExtraReading* background)
 {
   if (!bar || !colored)
   {
@@ -538,7 +572,7 @@ static void _render_pace(CGContextRef ctx, CGFloat x, CGFloat width, CGFloat loa
     // the whole bar cleared and its background painted again, so that no colour shows through: a clear up to the
     // fill's own top would leave its antialiased edge partly coloured
     CGContextClearRect(ctx, CGRectMake(x, bottom, width, height));
-    _render_background(ctx, x, width, color, light, bottom);
+    _render_bar_background(ctx, x, width, color, light, bottom, background);
     rgb hot = _color(theme, 1.0);
     CGContextSetRGBFillColor(ctx, hot.r, hot.g, hot.b, 1.0);
     CGContextFillRect(ctx, CGRectMake(x, bottom+(share*height), width, (load-share)*height));
@@ -1033,10 +1067,11 @@ void CpuRender(CpuSummaryInfo* cpu_info, CGContextRef ctx, bool light, int granu
           continue;
         }
         const CGFloat spread = (i < base) ? range : _extra_range(bar, colored, extra, i-base, range);
-        _render_group(ctx, x, load, paint, color, spread, bar, colored, theme, width, light, bottom);
+        const CpuExtraReading* background = (i < base) ? NULL : _extra_background(bar, colored, extra, i-base);
+        _render_group(ctx, x, load, paint, color, spread, bar, colored, theme, width, light, bottom, background);
         if ((i >= base) && extra)
         {
-          _render_pace(ctx, x, width, load, paint, extra[i-base].pace, extra[i-base].alert, color, bar, colored, theme, light, bottom);
+          _render_pace(ctx, x, width, load, paint, extra[i-base].pace, extra[i-base].alert, color, bar, colored, theme, light, bottom, background);
         }
       }
       else if (bar)
@@ -1047,7 +1082,7 @@ void CpuRender(CpuSummaryInfo* cpu_info, CGContextRef ctx, bool light, int granu
         }
         else
         {
-          _render_background(ctx, x, width, color, light, bottom);
+          _render_bar_background(ctx, x, width, color, light, bottom, (i < base) ? NULL : _extra_background(bar, colored, extra, i-base));
         }
       }
     }
@@ -1069,7 +1104,7 @@ void CpuRender(CpuSummaryInfo* cpu_info, CGContextRef ctx, bool light, int granu
       load /= (CGFloat)group;
     }
     // the P-cores' bars after the split's gap and the P-cores' reading
-    _render_group(ctx, CpuRenderCoreX(bar, tickWidth, tickTotalWidth, offset, split, (int)count, (int)i), load, load, color, range, bar, colored, theme, coreWidth, light, bottom);
+    _render_group(ctx, CpuRenderCoreX(bar, tickWidth, tickTotalWidth, offset, split, (int)count, (int)i), load, load, color, range, bar, colored, theme, coreWidth, light, bottom, NULL);
   }
 
   // dashed, the readings' bars as well as the cores': the gaps at 4, 7, 10 and 13 leave five 2-pt dashes above
@@ -1098,27 +1133,31 @@ void CpuRender(CpuSummaryInfo* cpu_info, CGContextRef ctx, bool light, int granu
             _render_colored(ctx, x, width, load, true, &extra[i], color, range, bar, light, bottom);
             continue;
           }
-          _render_group(ctx, x, load, paint, color, _extra_range(bar, colored, extra, i, range), bar, colored, theme, width, light, bottom);
-          _render_pace(ctx, x, width, load, paint, extra[i].pace, extra[i].alert, color, bar, colored, theme, light, bottom);
+          const CpuExtraReading* background = _extra_background(bar, colored, extra, i);
+          _render_group(ctx, x, load, paint, color, _extra_range(bar, colored, extra, i, range), bar, colored, theme, width, light, bottom, background);
+          _render_pace(ctx, x, width, load, paint, extra[i].pace, extra[i].alert, color, bar, colored, theme, light, bottom, background);
         }
       }
     }
   }
 
-  // the extra readings' marks, drawn last so that the dashes do not clear them: a 1-pt line across the bar at the mark's
-  // height, white on a dark menu bar and black on a light one
+  // the extra readings' marks, drawn last so that the dashes do not clear them: a line one device pixel high (half a
+  // point at 2x, at most a point) across the bar, on the pixel row that holds the mark's height, white on a dark menu bar
+  // and black on a light one
   if (readings && bar && extra)
   {
+    const CGFloat pixel = _device_pixel(ctx, readings->zoom);
     for (int i=0; i<extraCount; i++)
     {
       const double value = extra[i].value;
       const double mark = extra[i].mark;
       if (value >= 0.0 && mark > 0.0)
       {
-        const double y = fmin(floor(bottom+(fmin(mark, 1.0)*(16.0-bottom))), 15.0); // on the bar's own scale
+        const CGFloat height = bottom+(fmin(mark, 1.0)*(16.0-bottom)); // on the bar's own scale
+        const CGFloat y = fmin(floor(height/pixel)*pixel, 16.0-pixel);
         CGContextSetGrayFillColor(ctx, light ? 0.0 : 1.0, 1.0);
         CGFloat x = CpuRenderReadingX(bar, tickWidth, tickTotalWidth, shown, imageWidth, split, cores, extraCount, extra, base+i);
-        CGContextFillRect(ctx, CGRectMake(x, y, _extra_bar_width(bar, tickWidth, extra, i), 1));
+        CGContextFillRect(ctx, CGRectMake(x, y, _extra_bar_width(bar, tickWidth, extra, i), pixel));
       }
     }
   }
